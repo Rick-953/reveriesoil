@@ -168,18 +168,18 @@ export async function getAsset(gameId: string, name: string): Promise<string | n
 
 export async function saveAIConfig(cfg: AIConfigRecord): Promise<void> {
   const db = await getDB()
+  const tx = db.transaction('ai_configs', 'readwrite')
   if (cfg.is_default) {
     // 清除其他默认
-    const all = await db.getAll('ai_configs')
-    const tx = db.transaction('ai_configs', 'readwrite')
+    const all = await tx.store.getAll()
     for (const c of all) {
       if (c.id !== cfg.id && c.is_default) {
         await tx.store.put({ ...c, is_default: false })
       }
     }
-    await tx.done
   }
-  await db.put('ai_configs', cfg)
+  await tx.store.put(cfg)
+  await tx.done
 }
 
 export async function listAIConfigs(): Promise<AIConfigRecord[]> {

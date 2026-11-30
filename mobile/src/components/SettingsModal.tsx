@@ -2,9 +2,11 @@
  * SettingsModal (mobile) — 保存到 IndexedDB，替代 HTTP API 调用
  * 样式复用 web 版，逻辑改为读写本地 DB
  */
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { nanoid } from 'nanoid'
+import { modelApiUrl } from '../services/modelApi'
+import { testTextModel } from '../services/textGen'
 import {
   getDefaultAIConfig,
   saveAIConfig,
@@ -45,42 +47,47 @@ const IconCheck = () => (
 interface ModelValue { model: string; api_key: string; endpoint: string }
 function emptyModel(): ModelValue { return { model: '', api_key: '', endpoint: '' } }
 
-// ── Test connection ───────────────────────────────────────────────────────────
-type TestState = { status: 'idle' } | { status: 'testing' } | { status: 'ok'; msg: string } | { status: 'fail'; msg: string }
-
-async function testTextModel(v: ModelValue): Promise<{ success: boolean; message: string }> {
-  const base = (v.endpoint || 'https://api.openai.com/v1').replace(/\/$/, '')
-  const t0 = Date.now()
-  try {
-    const res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${v.api_key}` },
-      body: JSON.stringify({ model: v.model, messages: [{ role: 'user', content: 'Hi' }], max_tokens: 5 }),
-    })
-    const ms = Date.now() - t0
-    if (res.ok) return { success: true, message: `连接成功 · ${ms}ms` }
-    const body = await res.text()
-    return { success: false, message: `${res.status}: ${body.slice(0, 80)}` }
-  } catch (e) {
-    return { success: false, message: String(e) }
+function readModel(form: HTMLFormElement, section: 'text' | 'image'): ModelValue {
+  const fields = new FormData(form)
+  return {
+    endpoint: String(fields.get(`${section}-endpoint`) ?? '').trim(),
+    api_key: String(fields.get(`${section}-key`) ?? '').trim(),
+    model: String(fields.get(`${section}-model`) ?? '').trim(),
   }
 }
 
+// ── Test connection ───────────────────────────────────────────────────────────
+type TestState = { status: 'idle' } | { status: 'testing' } | { status: 'ok'; msg: string } | { status: 'fail'; msg: string }
+
 // ── ModelSection ──────────────────────────────────────────────────────────────
 function ModelSection({
-  icon, title, desc, value, onChange, required, compact, testable,
+  icon, title, desc, value, required, compact, testable,
 }: {
   icon: React.ReactNode; title: string; desc?: string; value: ModelValue
-  onChange: (v: ModelValue) => void; required?: boolean; compact?: boolean; testable?: boolean
+  required?: boolean; compact?: boolean; testable?: boolean
 }) {
   const [showKey, setShowKey] = useState(false)
   const [testState, setTestState] = useState<TestState>({ status: 'idle' })
+  const endpoint = useRef<HTMLInputElement>(null)
+  const section = compact ? 'image' : 'text'
 
-  const handleTest = useCallback(async () => {
+  const handleTest = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    const form = event.currentTarget.form
+    if (!form) return
+    const text = readModel(form, 'text')
+    if (!text.endpoint || !text.api_key || !text.model) {
+      setTestState({ status: 'fail', msg: '请先填写文本模型的地址、API Key 和模型名称' })
+      return
+    }
     setTestState({ status: 'testing' })
-    const result = await testTextModel(value)
-    setTestState(result.success ? { status: 'ok', msg: result.message } : { status: 'fail', msg: result.message })
-  }, [value])
+    const start = Date.now()
+    try {
+      await testTextModel(text)
+      setTestState({ status: 'ok', msg: `连接成功 · ${Date.now() - start}ms` })
+    } catch (error) {
+      setTestState({ status: 'fail', msg: error instanceof Error ? error.message : '连接失败' })
+    }
+  }
 
   return (
     <section className={`sm-section${compact ? ' sm-section--compact' : ''}`}>
@@ -98,39 +105,23 @@ function ModelSection({
       )}
       <div className="sm-field-grid">
         <div className="sm-field">
-          <label className="sm-label"><IconLink /><span>API Base URL</span></label>
-          <input className="sm-input" value={value.endpoint} onChange={e => onChange({ ...value, endpoint: e.target.value })}
-            placeholder="https://api.openai.com/v1" autoComplete="off" spellCheck={false} />
-          <div className="sm-hint">兼容 OpenAI 接口协议的服务地址（含 /v1）</div>
+          <label className="sm-label" htmlFor={`${section}-endpoint`}><IconLink /><span>API Base URL</span></label>
+          <input className="sm-input" id={`${section}-endpoint`} name={`${section}-endpoint`} ref={endpoint}
+            defaultValue={value.endpoint} placeholder="请输入服务地址" inputMode="url"
+            autoComplete="off" spellCheck={false} autoCapitalize="none" />
+          {!compact && <div className="sm-hint">
+            <button type="button" className="sm-test-btn" onClick={() => {
+              if (endpoint.current) endpoint.current.value = 'https://api.deepseek.com'
+              setTestState({ status: 'idle' })
+            }}>填入 DeepSeek 官方地址</button>
+          </div>}
         </div>
         <div className="sm-field">
-          <label className="sm-label"><IconKey /><span>API Key</span></label>
+          <label className="sm-label" htmlFor={`${section}-key`}><IconKey /><span>API Key</span></label>
           <div className="sm-input-wrap">
-            {/* 用条件渲染两个独立 input 代替切换 type，避免 Android WebView
-                在 type 从 password→text 变化时触发空值 onChange 清空数据 */}
-            {showKey ? (
-              <input
-                key="apikey-text"
-                className="sm-input sm-input--key"
-                type="text"
-                value={value.api_key}
-                onChange={e => onChange({ ...value, api_key: e.target.value })}
-                placeholder="sk-..."
-                autoComplete="off"
-                spellCheck={false}
-              />
-            ) : (
-              <input
-                key="apikey-pass"
-                className="sm-input sm-input--key"
-                type="password"
-                value={value.api_key}
-                onChange={e => onChange({ ...value, api_key: e.target.value })}
-                placeholder="sk-..."
-                autoComplete="new-password"
-                spellCheck={false}
-              />
-            )}
+            <input className="sm-input sm-input--key" id={`${section}-key`} name={`${section}-key`}
+              type={showKey ? 'text' : 'password'} defaultValue={value.api_key} placeholder="sk-..."
+              autoComplete="new-password" spellCheck={false} autoCapitalize="none" />
             <button type="button" className="sm-eye-btn" onClick={e => { e.preventDefault(); e.stopPropagation(); setShowKey(s => !s) }} tabIndex={-1} aria-label={showKey ? '隐藏' : '显示'}>
               {showKey
                 ? <svg viewBox="0 0 18 14" width="16" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M1 7C3 3 6 1 9 1s6 2 8 6c-2 4-5 6-8 6s-6-2-8-6z" /><circle cx="9" cy="7" r="2.5" /><line x1="2" y1="2" x2="16" y2="12" /></svg>
@@ -140,16 +131,16 @@ function ModelSection({
           </div>
         </div>
         <div className="sm-field">
-          <label className="sm-label"><IconModelBox /><span>模型名称</span></label>
-          <input className="sm-input" value={value.model} onChange={e => onChange({ ...value, model: e.target.value })}
-            placeholder="如 gpt-4o / deepseek-v3 / qwen-plus" autoComplete="off" spellCheck={false} />
-          <div className="sm-hint">填写服务商文档中的模型 ID，区分大小写</div>
+          <label className="sm-label" htmlFor={`${section}-model`}><IconModelBox /><span>模型名称</span></label>
+          <input className="sm-input" id={`${section}-model`} name={`${section}-model`} defaultValue={value.model}
+            placeholder="请输入模型 ID" autoComplete="off" spellCheck={false} autoCapitalize="none" />
+          <div className="sm-hint">{compact ? '填写服务商提供的一个模型 ID' : '每栏只填一个模型 ID：deepseek-flash 或 deepseek-v4-pro'}</div>
         </div>
       </div>
       {testable && (
         <div className="sm-test-row">
           <button type="button" className={`sm-test-btn${testState.status === 'testing' ? ' sm-test-btn--testing' : ''}`}
-            disabled={testState.status === 'testing' || !value.api_key.trim() || !value.model.trim()} onClick={handleTest}>
+            disabled={testState.status === 'testing'} onClick={handleTest}>
             {testState.status === 'testing' ? <><span className="sm-test-spinner" />测试中…</> : <><IconFlash />测试连接</>}
           </button>
           {testState.status === 'ok' && <span className="sm-test-result sm-test-result--ok"><IconCheck /> {testState.msg}</span>}
@@ -164,27 +155,24 @@ function ModelSection({
 export default function SettingsModal({ open, onClose, onSaved }: {
   open: boolean; onClose: () => void; onSaved?: (cfg: AIConfigRecord) => void
 }) {
-  const [text,  setText]  = useState<ModelValue>(emptyModel())
-  const [image, setImage] = useState<ModelValue>(emptyModel())
-  const [imageSkipped, setImageSkipped] = useState(false)
+  const [initial, setInitial] = useState<AIConfigRecord | null>()
+  const [imageSkipped, setImageSkipped] = useState(true)
   const [msg, setMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null)
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) { setInitial(undefined); return }
+    let active = true
     setMsg(null)
     getDefaultAIConfig().then(def => {
-      if (!def) return
-      const tm = def.text_model
-      const im = def.image_model
-      setText({ model: tm.model ?? '', api_key: tm.api_key ?? '', endpoint: tm.endpoint ?? '' })
-      if (im?.model || im?.endpoint || im?.api_key) {
-        setImage({ model: im.model ?? '', api_key: im.api_key ?? '', endpoint: im.endpoint ?? '' })
-        setImageSkipped(false)
-      } else {
-        setImage(emptyModel()); setImageSkipped(true)
-      }
-    }).catch(() => {})
+      if (!active) return
+      const image = def?.image_model
+      setImageSkipped(!(image?.model || image?.endpoint || image?.api_key))
+      setInitial(def ?? null)
+    }).catch(() => {
+      if (active) setMsg({ type: 'error', text: '无法读取配置，请关闭设置后重试' })
+    })
+    return () => { active = false }
   }, [open])
 
   useEffect(() => {
@@ -194,22 +182,33 @@ export default function SettingsModal({ open, onClose, onSaved }: {
     return () => window.removeEventListener('keydown', handler)
   }, [open, onClose])
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setMsg(null)
-    if (!text.endpoint.trim()) { setMsg({ type: 'error', text: '请填写文本模型的 API Base URL' }); return }
-    if (!text.api_key.trim())  { setMsg({ type: 'error', text: '请填写文本模型的 API Key' }); return }
-    if (!text.model.trim())    { setMsg({ type: 'error', text: '请填写文本模型的模型名称' }); return }
+    const text = readModel(e.currentTarget, 'text')
+    const image = imageSkipped ? emptyModel() : readModel(e.currentTarget, 'image')
+    if (!text.endpoint) { setMsg({ type: 'error', text: '文本模型地址为空，可点「填入 DeepSeek 官方地址」' }); return }
+    if (!text.api_key)  { setMsg({ type: 'error', text: '请填写文本模型的 API Key' }); return }
+    if (!text.model)    { setMsg({ type: 'error', text: '请填写文本模型的模型名称' }); return }
+    if (!imageSkipped && (!image.endpoint || !image.api_key || !image.model)) {
+      setMsg({ type: 'error', text: '请补全图像模型的 API Base URL、API Key 和模型名称，或关闭图像生成' })
+      return
+    }
+    try {
+      modelApiUrl(text.endpoint, '/chat/completions')
+      if (!imageSkipped) modelApiUrl(image.endpoint, '/images/generations')
+    } catch {
+      setMsg({ type: 'error', text: '请检查已启用模型的 API Base URL，需填写完整的 HTTP 或 HTTPS 地址' })
+      return
+    }
     setLoading(true)
     try {
-      const toModelCfg = (v: ModelValue): ModelCfg => ({
-        provider: 'custom', model: v.model, api_key: v.api_key, endpoint: v.endpoint,
-      })
+      const toModelCfg = (v: ModelValue): ModelCfg => ({ provider: 'custom', ...v })
       const cfg: AIConfigRecord = {
         id: nanoid(),
         config_name: '默认配置',
         text_model: toModelCfg(text),
-        image_model: imageSkipped ? { provider: 'custom', model: '', api_key: '', endpoint: '' } : toModelCfg(image),
+        image_model: toModelCfg(image),
         is_default: true,
         created_at: new Date().toISOString(),
       }
@@ -251,10 +250,12 @@ export default function SettingsModal({ open, onClose, onSaved }: {
               <span>支持 OpenAI、DeepSeek、硅基流动、Kimi 等任何兼容 OpenAI 格式的服务商。</span>
             </div>
 
-            <form className="sm-body" onSubmit={handleSave}>
+            {initial === undefined ? (
+              <div className="sm-body">{msg?.text ?? '正在读取配置…'}</div>
+            ) : <form className="sm-body" onSubmit={handleSave}>
               <ModelSection icon={<IconText />} title="文本模型（剧本生成）"
                 desc="用于 AI 编写故事大纲、对话脚本和生成 prompt — 必须配置" required testable
-                value={text} onChange={setText} />
+                value={{ ...emptyModel(), ...initial?.text_model }} />
 
               <section className="sm-section">
                 <header className="sm-section-head">
@@ -269,9 +270,9 @@ export default function SettingsModal({ open, onClose, onSaved }: {
                     <span className="sm-skip-label">{imageSkipped ? '已跳过' : '已启用'}</span>
                   </label>
                 </header>
-                {!imageSkipped && (
-                  <ModelSection icon={null} title="" compact value={image} onChange={setImage} />
-                )}
+                <div hidden={imageSkipped}>
+                  <ModelSection icon={null} title="" compact value={{ ...emptyModel(), ...initial?.image_model }} />
+                </div>
                 {imageSkipped && (
                   <div className="sm-skipped-tip"><IconInfo /> <span>已跳过，仅生成纯文字剧本。</span></div>
                 )}
@@ -329,7 +330,7 @@ export default function SettingsModal({ open, onClose, onSaved }: {
                   {loading ? '保存中…' : '保存配置'}
                 </button>
               </div>
-            </form>
+            </form>}
           </motion.div>
         </motion.div>
       )}

@@ -180,6 +180,17 @@ export async function runGeneration(opts: {
   const manifest: AssetsManifest = {
     portraits: {}, backgrounds: {}, cg: {}, voices: {},
   }
+  const finish = async (script: Record<string, unknown>) => {
+    await updateGame(gameId, {
+      status: 'done',
+      script_json: injectAssetUrls(script, manifest),
+      assets_manifest: manifest,
+      cover_url: manifest.cover ?? '',
+      cover_image_url: manifest.cover ?? '',
+    })
+    progress('done', 100)
+    return { gameId }
+  }
 
   try {
     // ── 文本生成流水线 ─────────────────────────────────────────────────────
@@ -216,6 +227,7 @@ export async function runGeneration(opts: {
     const script = buildScript(refined, director, imgPrompts, scenes)
     // 更新脚本（无图片）
     await updateGame(gameId, { script_json: script, title: String(script['title'] ?? ''), synopsis: String(script['synopsis'] ?? '') })
+    if (!imageCfg.api_key.trim() || !imageCfg.model.trim()) return await finish(script)
 
     // ── 图片生成 ──────────────────────────────────────────────────────────
     const characters = (script['characters'] as Array<Record<string, unknown>>) ?? []
@@ -316,38 +328,25 @@ export async function runGeneration(opts: {
 
     // 封面
     progress('cover', 90, imageCfg.model)
-    let coverUrl = ''
     try {
       const rawCover = await generateCover(
         String(script['title'] ?? ''), String(script['synopsis'] ?? ''), globalStyle, imageCfg,
       )
-      coverUrl = await compressDataUrl(rawCover)
+      const coverUrl = await compressDataUrl(rawCover)
       manifest.cover = coverUrl
       await putAsset(gameId, 'cover.jpg', coverUrl)
     } catch (e) {
       console.warn('Cover generation failed:', e)
     }
 
-    // 注入资产 URL 到 script
-    const finalScript = injectAssetUrls(script, manifest)
-
-    await updateGame(gameId, {
-      status: 'done',
-      script_json: finalScript,
-      assets_manifest: manifest,
-      cover_url: coverUrl,
-      cover_image_url: coverUrl,
-    })
-
-    progress('done', 100)
-    await disableBackground()
-    return { gameId }
+    return await finish(script)
   } catch (e) {
     const errMsg = e instanceof Error ? e.message : String(e)
     await updateGame(gameId, { status: 'error', error_msg: errMsg })
     onProgress?.({ step: 'error', progress: 0, error: errMsg })
-    await disableBackground()
     throw e
+  } finally {
+    await disableBackground()
   }
 }
 

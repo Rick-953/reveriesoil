@@ -3,6 +3,7 @@
  * 移植自 opensource/backend/app/services/ai/text_gen.py
  * 直接通过 fetch 调用兼容 OpenAI 格式的 LLM API（无需后端服务器）
  */
+import { modelApiUrl, postModel } from './modelApi'
 
 // ── Tool Schemas (与 Python 版对齐) ──────────────────────────────────────────
 
@@ -209,10 +210,21 @@ function modelExtraBody(_model: string): Record<string, unknown> {
   return { thinking: { type: 'disabled' } }
 }
 
-/** 根据模型特性返回合适的 AbortSignal（Kimi K2 MoE 推理最长 6 分钟） */
-function timeoutSignal(model: string): AbortSignal {
-  const ms = isKimiK2(model) ? 360_000 : 180_000
-  return AbortSignal.timeout(ms)
+function postChat<T>(cfg: TextModelCfg, body: object, timeout?: number): Promise<T> {
+  const url = modelApiUrl(cfg.endpoint?.trim() || 'https://api.deepseek.com', '/chat/completions')
+  const model = cfg.model.trim()
+  return postModel<T>(url, cfg.api_key, { ...body, model }, timeout ?? (isKimiK2(model) ? 360_000 : 180_000))
+}
+
+export async function testTextModel(cfg: TextModelCfg): Promise<void> {
+  const model = cfg.model.trim()
+  const isDeepSeek = new URL(cfg.endpoint?.trim() || 'https://api.deepseek.com').hostname === 'api.deepseek.com'
+  const data = await postChat<{ choices?: Array<{ message?: { content?: string } }> }>(cfg, {
+    messages: [{ role: 'user', content: 'Reply with OK.' }],
+    max_tokens: 32,
+    ...(isDeepSeek ? modelExtraBody(model) : {}),
+  }, 30_000)
+  if (!data.choices?.[0]?.message?.content) throw new Error('接口未返回文本，请检查服务地址和模型 ID')
 }
 
 function targetSceneCount(storySpec: Record<string, unknown>): number {
@@ -258,9 +270,7 @@ async function callTool(
   temperature = 0.8,
   maxTokens = 8192,
 ): Promise<Record<string, unknown>> {
-  const base = (cfg.endpoint ?? 'https://api.deepseek.com/v1').replace(/\/$/, '')
   const body: Record<string, unknown> = {
-    model: cfg.model,
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: user },
@@ -272,23 +282,10 @@ async function callTool(
     ...modelExtraBody(cfg.model),
   }
 
-  const res = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.api_key}`,
-    },
-    body: JSON.stringify(body),
-    signal: timeoutSignal(cfg.model),
-  })
-  if (!res.ok) {
-    const err = await res.text()
-    throw new Error(`LLM API error ${res.status}: ${err}`)
-  }
-  const data = await res.json() as {
-    choices: Array<{ message: { tool_calls?: Array<{ function: { arguments: string } }> } }>
-  }
-  const toolCall = data.choices[0]?.message?.tool_calls?.[0]
+  const data = await postChat<{
+    choices?: Array<{ message: { tool_calls?: Array<{ function: { arguments: string } }> } }>
+  }>(cfg, body)
+  const toolCall = data.choices?.[0]?.message?.tool_calls?.[0]
   if (!toolCall) throw new Error('Model did not return a tool call')
   try {
     return JSON.parse(toolCall.function.arguments) as Record<string, unknown>
@@ -304,9 +301,7 @@ async function callJson(
   temperature = 0.7,
   maxTokens = 4000,
 ): Promise<Record<string, unknown>> {
-  const base = (cfg.endpoint ?? 'https://api.deepseek.com/v1').replace(/\/$/, '')
   const body: Record<string, unknown> = {
-    model: cfg.model,
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: user },
@@ -317,23 +312,10 @@ async function callJson(
     ...modelExtraBody(cfg.model),
   }
 
-  const res = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.api_key}`,
-    },
-    body: JSON.stringify(body),
-    signal: timeoutSignal(cfg.model),
-  })
-  if (!res.ok) {
-    const err = await res.text()
-    throw new Error(`LLM API error ${res.status}: ${err}`)
-  }
-  const data = await res.json() as {
-    choices: Array<{ message: { content: string | null } }>
-  }
-  const raw = data.choices[0]?.message?.content
+  const data = await postChat<{
+    choices?: Array<{ message: { content: string | null } }>
+  }>(cfg, body)
+  const raw = data.choices?.[0]?.message?.content
   if (!raw) throw new Error('Empty response from LLM')
   try {
     return JSON.parse(raw) as Record<string, unknown>
